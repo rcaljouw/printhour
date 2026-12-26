@@ -32,8 +32,8 @@ price and every product reprices.
 
 **Quotes** — multi-line, built from your products, with SKUs and a client
 document that prints to PDF in Dutch or English, including local number and
-date formats. Accepting a quote deducts the filament and parts it consumes,
-and warns when the shelf cannot cover the order.
+date formats. **Deduct stock** on a quote takes the filament and parts it
+consumes off the shelf, per colour, and warns when the shelf cannot cover the order.
 
 **Marketplace** — Etsy, Shopify, eBay, Amazon and direct sale. Fees are
 editable and dated. VAT is handled properly, with a switch for the Dutch

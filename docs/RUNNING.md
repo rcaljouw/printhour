@@ -23,7 +23,7 @@ The repository is the source. Portainer follows it.
 ```bash
 cd ~/Documents/printhour
 # edit, then:
-npm test                     # 57 tests, all green before you push
+npm test                     # all green before you push
 git commit -am "what changed"
 git push
 ```

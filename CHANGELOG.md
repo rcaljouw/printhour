@@ -3,6 +3,20 @@
 The build stamp in the app's database bar matches the entries below, so the
 running version is never a guess.
 
+## 2026-12-26a
+
+- **Saving is safe with more than one browser.** The server handled the version
+  check before the upload had arrived, so a slow save could silently overwrite
+  newer work, and simultaneous saves shared one temporary file. Saves now run
+  one at a time and need a version number once a database exists. The app also
+  waits for its own previous save before sending the next.
+- **Products can have more than one colour**, each with its own weight. Cost
+  and stock are worked out per colour. Existing products are untouched and
+  need no conversion. If the slicer's grams per colour already include the
+  prime tower, set Purge / prime to 0 for that product.
+- **Deduct stock** no longer skips a calculator line's filament when the quote
+  also holds a product from the catalogue, and warns about shortages there too.
+
 ## 2026-09-01a
 
 - Products carry a **collection** (Autumn, Christmas, Vases). It is a separate

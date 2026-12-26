@@ -110,7 +110,8 @@ export async function boot(opts = {}) {
   const hook = `window.__app={
     get DB(){return DB}, lastCalc:()=>lastCalc, productCost:p=>productCost(p),
     printerRate:p=>printerRate(p), quoteDoc:q=>quoteDoc(q), quoteText:q=>quoteText(q),
-    sync:()=>syncToSqlite(), load:()=>loadFromSqlite(), bytes:()=>sqldb.export()
+    sync:()=>syncToSqlite(), load:()=>loadFromSqlite(), bytes:()=>sqldb.export(),
+    open:b=>openBytes(b)
   };boot();`;
   w.eval(main.replace('boot();', hook));
   await tick(w);

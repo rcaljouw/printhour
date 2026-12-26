@@ -1,6 +1,6 @@
 {
   "name": "printhour",
-  "version": "2026.8.28",
+  "version": "2026.12.26",
   "description": "3D printing cost, inventory and quoting — priced by the print hour, not by the piece",
   "type": "module",
   "license": "MIT",

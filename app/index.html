@@ -75,6 +75,8 @@
   .btn.ghost{background:var(--surface);color:var(--ink)}
   .btn.danger{background:var(--surface);color:var(--red);border-color:var(--red)}
   .btn.sm{padding:6px 9px;font-size:10px}
+  .colorrow{display:grid;grid-template-columns:minmax(0,1fr) 110px auto;gap:8px}
+  #p_colors:empty{display:none}
   .bar{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
   .hint{font-size:12px;color:var(--ash);margin-top:10px}
   .derived{font-family:var(--mono);font-size:12px;color:var(--blue)}
@@ -220,7 +222,7 @@
       <span class="dbdot" id="dbdot"></span>
       <span class="dbname" id="dbname">No database open</span>
       <span class="dbsave" id="dbsave"></span>
-      <span class="dbbuild" id="dbbuild">build 2026-09-01a</span>
+      <span class="dbbuild" id="dbbuild">build 2026-12-26a</span>
       <span class="dbacts">
         <button class="btn ghost sm" type="button" id="db_open">Open…</button>
         <button class="btn ghost sm" type="button" id="db_new">New database</button>
@@ -412,6 +414,8 @@
           <div class="f"><label for="p_margin">Target margin</label><div class="inp"><input type="number" id="p_margin" value="60" min="0" step="5"><span class="suf">%</span></div></div>
           <div class="f wide"><label for="p_filament">Filament</label><div class="inp"><select id="p_filament"></select></div></div>
           <div class="f"><label for="p_grams">Weight</label><div class="inp"><input type="number" id="p_grams" value="30" min="0" step="1"><span class="suf">g</span></div></div>
+          <div class="f"><label for="p_addColor">Meer kleuren</label><button class="btn ghost" type="button" id="p_addColor">+ Kleur</button></div>
+          <div class="f wide" id="p_colors"></div>
           <div class="f"><label for="p_printer">Printer</label><div class="inp"><select id="p_printer"></select></div></div>
           <div class="f"><label for="p_hrs">Print time</label><div class="inp"><input type="number" id="p_hrs" value="1" min="0" step="1"><span class="suf">h</span></div></div>
           <div class="f"><label for="p_mins">&nbsp;</label><div class="inp"><input type="number" id="p_mins" value="30" min="0" step="1"><span class="suf">min</span></div></div>
@@ -857,6 +861,13 @@ CREATE TABLE IF NOT EXISTS products (
   setup REAL DEFAULT 0, batch REAL DEFAULT 1, waste REAL, fail REAL,
   rate REAL, watts REAL, collection TEXT
 );
+CREATE TABLE IF NOT EXISTS product_filaments (
+  productId TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  filamentId TEXT REFERENCES filaments(id) ON DELETE SET NULL,
+  grams REAL DEFAULT 0,
+  PRIMARY KEY (productId, seq)
+);
 CREATE TABLE IF NOT EXISTS quotes (
   id TEXT PRIMARY KEY, no TEXT, date TEXT, clientName TEXT, clientEmail TEXT,
   status TEXT DEFAULT 'draft', notes TEXT, vat REAL DEFAULT 21, margin REAL DEFAULT 40, lang TEXT,
@@ -969,7 +980,7 @@ function syncToSqlite(){
   if(!sqldb) return;
   run('BEGIN');
   try{
-    ['settings','printers','filaments','supplies','products','quotes','quote_lines','quote_supplies','events']
+    ['settings','printers','filaments','supplies','product_filaments','products','quotes','quote_lines','quote_supplies','events']
       .forEach(t=>run('DELETE FROM '+t));
 
     const s=DB.settings;
@@ -991,6 +1002,9 @@ function syncToSqlite(){
       [p.id,p.name,p.sku||'',p.margin,fkF(p.filamentId),fkM(p.printerId),p.grams,p.hrs,p.mins,p.post,p.extras,p.channel||'',p.listPrice||0,
        p.setup||0,p.batch||1,(p.waste==null?null:p.waste),(p.fail==null?null:p.fail),
        (p.rate==null?null:p.rate),(p.watts==null?null:p.watts),p.collection||'']));
+    DB.products.forEach(p=>filamentsOf(p).forEach((x,i)=>run(
+      'INSERT INTO product_filaments (productId,seq,filamentId,grams) VALUES (?,?,?,?)',
+      [p.id,i,fkF(x.filamentId),x.grams||0])));
     DB.quotes.forEach(q=>{
       run('INSERT INTO quotes (id,no,date,clientName,clientEmail,status,notes,vat,margin,deducted,filamentId,grams,lang) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
         [q.id,q.no,q.date,q.client.name||'',q.client.email||'',q.status,q.notes||'',q.vat,q.margin,q.deducted?1:0,fkF(q.filamentId),q.grams||0,q.lang||'nl']);
@@ -1027,7 +1041,11 @@ function loadFromSqlite(){
   DB.printers=rows('SELECT * FROM printers ORDER BY name');
   DB.filaments=rows('SELECT * FROM filaments ORDER BY brand,material');
   DB.supplies=rows('SELECT * FROM supplies ORDER BY name');
-  DB.products=rows('SELECT * FROM products ORDER BY name');
+  // Een product uit een oudere database heeft hier nog geen rijen; filamentsOf()
+  // valt dan terug op het ene filament van het product zelf.
+  const pfil=rows('SELECT * FROM product_filaments ORDER BY productId,seq');
+  DB.products=rows('SELECT * FROM products ORDER BY name').map(p=>Object.assign(p,{
+    filaments:pfil.filter(x=>x.productId===p.id).map(x=>({filamentId:x.filamentId,grams:x.grams}))}));
   DB.events=rows('SELECT * FROM events');
   const lines=rows('SELECT * FROM quote_lines ORDER BY quoteId,seq');
   const qsup=rows('SELECT * FROM quote_supplies');
@@ -1413,13 +1431,18 @@ function saveSupply(){
 /* Zelfde model als de calculator: setup telt mee en wordt over de batch
    uitgesmeerd. Purge en uitval komen van het product zelf; staat daar
    niets, dan vallen ze terug op de standaardwaarden uit Settings. */
+/* Alle kleuren van een product, met de grammen per kleur. filamentId en grams
+   op het product zelf blijven bestaan als hoofdkleur en totaalgewicht. */
+function filamentsOf(p){
+  return p.filaments&&p.filaments.length ? p.filaments : [{filamentId:p.filamentId,grams:p.grams}];
+}
 function productCost(p){
-  const f=getF(p.filamentId), m=getM(p.printerId);
+  const m=getM(p.printerId);
   const printH=p.hrs+p.mins/60;
   const waste=(p.waste==null||p.waste==='')?DB.settings.waste:+p.waste;
   const failPct=(p.fail==null||p.fail==='')?DB.settings.fail:+p.fail;
   const batch=Math.max(1,+p.batch||1);
-  const material=p.grams*(1+waste/100)*perGram(f);
+  const material=filamentsOf(p).reduce((a,x)=>a+(x.grams||0)*perGram(getF(x.filamentId)),0)*(1+waste/100);
   const watts=(p.watts==null||p.watts==='')?(m?m.watts:0):+p.watts;
   const rate=(p.rate==null||p.rate==='')?printerRate(m):+p.rate;
   const energy=watts/1000*printH*DB.settings.kwh;
@@ -1430,9 +1453,38 @@ function productCost(p){
   return {material,energy,machine,labour,extras,failure,batch:batch,printH:printH,
           total:material+energy+machine+labour+extras+failure};
 }
+const filamentOption = f =>
+  '<option value="'+esc(f.id)+'">'+esc(f.brand+' '+f.material+' · '+f.colorName)+'</option>';
+
+/* De tweede en volgende kleuren in het productformulier. */
+let extraColors=[];
+function renderExtraColors(){
+  const box=$('p_colors'); box.innerHTML='';
+  extraColors.forEach((x,i)=>{
+    const row=document.createElement('div'); row.className='colorrow';
+    row.innerHTML='<div class="inp"><select aria-label="Filament kleur '+(i+2)+'"><option value="">Kies filament</option>'+
+      DB.filaments.map(filamentOption).join('')+'</select></div>'+
+      '<div class="inp"><input type="number" min="0" step="1" aria-label="Gewicht kleur '+(i+2)+'"><span class="suf">g</span></div>'+
+      '<button class="btn ghost sm" type="button" aria-label="Kleur '+(i+2)+' verwijderen">×</button>';
+    const sel=row.querySelector('select'), g=row.querySelector('input');
+    sel.value=getF(x.filamentId)?x.filamentId:''; g.value=x.grams;
+    sel.addEventListener('change',()=>{ x.filamentId=sel.value; previewProduct(); });
+    g.addEventListener('input',()=>{ x.grams=Math.max(0,parseFloat(g.value)||0); previewProduct(); });
+    row.querySelector('button').addEventListener('click',()=>{ extraColors.splice(i,1); renderExtraColors(); previewProduct(); });
+    box.appendChild(row);
+  });
+}
+/* Wat het formulier nu aan filament beschrijft: de lijst, plus hoofdkleur en
+   totaalgewicht voor de velden op het product zelf. */
+function formFilaments(){
+  const filaments=[{filamentId:$('p_filament').value,grams:num('p_grams')}]
+    .concat(extraColors.map(x=>({filamentId:x.filamentId,grams:x.grams})));
+  return {filaments, filamentId:filaments[0].filamentId, grams:filaments.reduce((a,x)=>a+x.grams,0)};
+}
 function fillProductSelects(){
   const fs=$('p_filament'), ms=$('p_printer'), ks=$('k_product');
-  fs.innerHTML=DB.filaments.map(f=>'<option value="'+f.id+'">'+esc(f.brand+' '+f.material+' · '+f.colorName)+'</option>').join('');
+  fs.innerHTML=DB.filaments.map(filamentOption).join('');
+  renderExtraColors();
   ms.innerHTML=DB.printers.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>').join('');
   ks.innerHTML='<option value="">Manual entry</option>'+DB.products.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>').join('');
 }
@@ -1471,10 +1523,13 @@ function renderProducts(){
     const printH=p.hrs+p.mins/60;
     const perHour=printH>0?(price-c.total)/printH:null;
     const el=document.createElement('div'); el.className='it';
-    const f=getF(p.filamentId);
-    el.innerHTML='<span class="sw" style="background:'+esc(f?f.color:'var(--line)')+'"></span>'+
+    const cols=filamentsOf(p).map(x=>{ const f=getF(x.filamentId); return f?f.color:'var(--line)'; });
+    const sw=cols.length===1?cols[0]:'linear-gradient(90deg,'+cols.map((c,i)=>
+      c+' '+(i/cols.length*100)+'% '+((i+1)/cols.length*100)+'%').join(',')+')';
+    el.innerHTML='<span class="sw" style="background:'+esc(sw)+'"></span>'+
       '<span class="nm"><b>'+esc(p.name)+'</b><small>'+esc(p.sku||'')+
       (p.collection?' · '+esc(p.collection):'')+(p.channel?' · '+esc(p.channel):'')+
+      (cols.length>1?' · '+cols.length+' kleuren':'')+
       ' · cost '+eur(c.total)+' · '+(perHour!=null?eur(perHour)+'/printeruur':'geen printtijd')+'</small></span>'+
       '<span class="val">'+eur(price)+
       '<small>'+(listed!=null?'listed · '+pct((listed-c.total)/listed*100)+' margin':'target +'+p.margin+'%')+'</small></span>';
@@ -1486,8 +1541,10 @@ function editProduct(id){
   const p=DB.products.find(x=>x.id===id); if(!p) return;
   editing.p=id; $('p_formTitle').textContent='Edit product';
   $('p_name').value=p.name; $('p_sku').value=p.sku||''; $('p_margin').value=p.margin;
-  $('p_filament').value=p.filamentId; $('p_printer').value=p.printerId;
-  $('p_grams').value=p.grams; $('p_hrs').value=p.hrs; $('p_mins').value=p.mins;
+  const [first,...rest]=filamentsOf(p);
+  $('p_filament').value=first.filamentId; $('p_printer').value=p.printerId;
+  extraColors=rest.map(x=>({filamentId:x.filamentId||'',grams:x.grams||0})); renderExtraColors();
+  $('p_grams').value=first.grams; $('p_hrs').value=p.hrs; $('p_mins').value=p.mins;
   $('p_post').value=p.post; $('p_extras').value=p.extras; $('p_channel').value=p.channel||'';
   $('p_collection').value=p.collection||'';
   $('p_listPrice').value=p.listPrice||0;
@@ -1505,6 +1562,7 @@ function clearProductForm(){
   $('p_setup').value=0; $('p_batch').value=1;
   $('p_waste').value=DB.settings.waste; $('p_fail').value=DB.settings.fail;
   $('p_rate').value=''; $('p_watts').value='';
+  extraColors=[]; renderExtraColors();
   previewProduct();
 }
 
@@ -1512,8 +1570,8 @@ function clearProductForm(){
    overeenkomt met wat de calculator zei. */
 function previewProduct(){
   const box=$('p_preview'); if(!box) return;
-  const p={filamentId:$('p_filament').value,printerId:$('p_printer').value,
-    grams:num('p_grams'),hrs:num('p_hrs'),mins:num('p_mins'),post:num('p_post'),
+  const p={...formFilaments(),printerId:$('p_printer').value,
+    hrs:num('p_hrs'),mins:num('p_mins'),post:num('p_post'),
     extras:num('p_extras'),setup:num('p_setup'),batch:Math.max(1,num('p_batch')),
     waste:num('p_waste'),fail:num('p_fail'),rate:blank('p_rate'),watts:blank('p_watts')};
   const c=productCost(p);
@@ -1532,9 +1590,10 @@ function saveProduct(){
   if(!val('p_name')){ note('p_status','Give the product a name first.'); return; }
   const clash=skuClash(DB.products, val('p_sku'), editing.p);
   if(clash){ note('p_status','Artikelnummer '+val('p_sku')+' is al in gebruik door \u201c'+clash.name+'\u201d.'); return; }
+  if(extraColors.some(x=>!getF(x.filamentId))){ note('p_status','Kies bij elke kleur een filament, of haal de regel weg.'); return; }
   const rec={name:val('p_name'),sku:val('p_sku'),margin:num('p_margin'),
-    filamentId:$('p_filament').value,printerId:$('p_printer').value,
-    grams:num('p_grams'),hrs:num('p_hrs'),mins:num('p_mins'),post:num('p_post'),
+    ...formFilaments(),printerId:$('p_printer').value,
+    hrs:num('p_hrs'),mins:num('p_mins'),post:num('p_post'),
     extras:num('p_extras'),channel:val('p_channel'),listPrice:num('p_listPrice'),
     collection:val('p_collection'),
     setup:num('p_setup'),batch:Math.max(1,num('p_batch')),waste:num('p_waste'),fail:num('p_fail'),
@@ -1704,22 +1763,23 @@ function renderQuoteEditor(){
   $('qe_deduct').addEventListener('click',()=>{
     if(q.deducted) return;
     const totalQty=q.lines.reduce((a,l)=>a+l.qty,0);
-    // Per regel afboeken: een offerte kan meerdere producten met eigen filament bevatten.
-    let perLine=0; const short=[];
+    const short=[];
+    const take=(f,need)=>{
+      if(!f) return;
+      if(need>f.stock) short.push(f.brand+' '+f.material+(f.colorName?' '+f.colorName:'')+': '+Math.round(need-f.stock)+' g tekort');
+      f.stock=Math.max(0,f.stock-need);
+    };
+    // Per regel afboeken, en per regel elke kleur van het product.
+    let loose=0;
     q.lines.forEach(l=>{
-      if(!l.productId) return;
-      const p=DB.products.find(x=>x.id===l.productId); if(!p) return;
-      const f=getF(p.filamentId); if(!f) return;
+      const p=l.productId?DB.products.find(x=>x.id===l.productId):null;
+      if(!p){ if(!l.productId) loose+=l.qty; return; }
       const w=(p.waste==null||p.waste==='')?DB.settings.waste:+p.waste;
-      const need=p.grams*(1+w/100)*l.qty;
-      if(need>f.stock) short.push(f.brand+' '+f.material+': '+Math.round(need-f.stock)+' g tekort');
-      f.stock=Math.max(0,f.stock-need); perLine++;
+      filamentsOf(p).forEach(x=>take(getF(x.filamentId),(x.grams||0)*(1+w/100)*l.qty));
     });
-    // Offertes uit de calculator hebben één filament op offerteniveau.
-    if(!perLine && q.filamentId){
-      const f=getF(q.filamentId);
-      if(f) f.stock=Math.max(0,f.stock-(q.grams||0)*totalQty*(1+DB.settings.waste/100));
-    }
+    // Offertes uit de calculator hebben één filament op offerteniveau; dat geldt
+    // voor de regels zonder product, ook als er producten bij staan.
+    if(loose&&q.filamentId) take(getF(q.filamentId),(q.grams||0)*loose*(1+DB.settings.waste/100));
     (q.supplies||[]).forEach(js=>{ const s=getS(js.id); if(s) s.stock=Math.max(0,s.stock-js.qty*totalQty); });
     q.deducted=true; persist();
     renderFilaments(); renderSupplies(); renderQuoteEditor(); refreshAll();
@@ -2414,6 +2474,7 @@ $('s_save').addEventListener('click',saveSupply);
 $('s_clear').addEventListener('click',clearSupplyForm);
 $('p_save').addEventListener('click',saveProduct);
 $('p_clear').addEventListener('click',clearProductForm);
+$('p_addColor').addEventListener('click',()=>{ extraColors.push({filamentId:'',grams:0}); renderExtraColors(); previewProduct(); });
 $('p_filter').addEventListener('change',renderProducts);
 ['p_grams','p_hrs','p_mins','p_post','p_extras','p_setup','p_batch','p_waste','p_fail',
  'p_rate','p_watts','p_margin','p_listPrice','p_filament','p_printer'].forEach(id=>{

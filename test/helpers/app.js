@@ -50,6 +50,7 @@ export async function sqlEngine() {
  * Boot the app. Resolves once the database gate has been dealt with.
  * @param {object} opts
  * @param {ArrayBuffer|null} opts.bytes  existing database to open
+ * @param {Function} opts.fetch          answers the app's calls to its server
  * @param {boolean} opts.gate            leave the startup gate open
  */
 export async function boot(opts = {}) {
@@ -77,6 +78,7 @@ export async function boot(opts = {}) {
     queryPermission: async () => 'granted',
     requestPermission: async () => 'granted'
   };
+  if (opts.fetch) w.fetch = opts.fetch;     // stands in for the storage server
   w.showSaveFilePicker = async () => handle;
   w.showOpenFilePicker = async () => [handle];
 

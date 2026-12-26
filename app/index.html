@@ -912,7 +912,7 @@ let SQL = null;      // sql.js module
 let sqldb = null;    // the in-memory database
 let fileHandle = null;
 let dbLabel = '';
-let dirty = false;
+let dirty = false, changes = 0;   // changes: telt door, zodat een save weet of er intussen iets bij kwam
 let memoryOnly = false;
 
 /* Kept as 'printcosting' deliberately: this key holds the saved file handle.
@@ -1043,7 +1043,7 @@ function loadFromSqlite(){
 
 /* ---- persist: sync to SQL, then write the file ---- */
 function persist(msg,el){
-  dirty=true;
+  dirty=true; changes++;
   try{ syncToSqlite(); }
   catch(err){ dbStatus('err',null,'Write failed — see console'); console.error(err); return; }
   if(memoryOnly){ dbStatus('warn',null,'In memory only — save a copy'); return; }
@@ -1052,8 +1052,22 @@ function persist(msg,el){
   saveTimer=setTimeout(writeFile,400);
   if(msg&&el) note(el,msg);
 }
-async function writeFile(){
+/* Eén opslag tegelijk. De server weigert een save op een oude versie, en een
+   tweede save die vertrekt voordat de eerste beantwoord is, draagt altijd de
+   oude versie: de app zou zichzelf als "elders gewijzigd" afwijzen. Wat er
+   tijdens het opslaan verandert, gaat mee in de volgende ronde. */
+let saving=null, saveAgain=false;
+function writeFile(){
+  if(saving){ saveAgain=true; return saving; }
+  saving=(async()=>{
+    try{ do{ saveAgain=false; await writeOnce(); }while(saveAgain); }
+    finally{ saving=null; }
+  })();
+  return saving;
+}
+async function writeOnce(){
   if(!sqldb) return;
+  const at=changes;
   const bytes=sqldb.export();
 
   if(serverMode){
@@ -1089,7 +1103,7 @@ async function writeFile(){
 
     try{
       const j=await r.json();
-      serverVersion=j.version; dirty=false;
+      serverVersion=j.version; dirty=changes!==at;
       dbStatus('ok',null,'Opgeslagen op Umbrel — '+new Date().toLocaleTimeString('nl-NL'));
     }catch(err){
       console.error(err);
@@ -1105,7 +1119,7 @@ async function writeFile(){
     } else {
       await idbSet('fallbackDb',bytes);   // Safari / no File System Access
     }
-    dirty=false;
+    dirty=changes!==at;
     dbStatus('ok',null,'Saved '+new Date().toLocaleTimeString('nl-NL'));
   }catch(err){
     console.error(err);

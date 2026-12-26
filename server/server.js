@@ -45,6 +45,16 @@ async function dbSize(){
   try { return (await fsp.stat(DB_PATH)).size; } catch { return 0; }
 }
 
+/* Database and version belong together, so only one request at a time may touch
+   the pair. Without this, two saves could both pass the version check before
+   either had written. */
+let queue = Promise.resolve();
+function exclusive(job){
+  const run = queue.then(job);
+  queue = run.catch(() => {});      // a failed job must not block the next one
+  return run;
+}
+
 /* One snapshot per day, kept for KEEP days. Cheap insurance against
    "I deleted the wrong thing three hours ago". */
 async function snapshot(){
@@ -59,6 +69,47 @@ async function snapshot(){
   for (const old of files.slice(0, Math.max(0, files.length - KEEP))) {
     await fsp.unlink(path.join(BACKUPS, old)).catch(()=>{});
   }
+}
+
+/* Runs inside exclusive(): check, write and count up as one step. */
+async function saveDb(body, claimed){
+  const m = await readMeta();
+
+  // Only a first write against an empty database needs no token.
+  if (await dbSize() > 0) {
+    if (claimed === undefined || claimed === '') {
+      return { code: 428, version: m.version, answer: {
+        error: 'version required',
+        message: 'Send the version this save is based on in If-Match.',
+        version: m.version, updated: m.updated } };
+    }
+    if (String(m.version) !== String(claimed)) {
+      return { code: 409, version: m.version, answer: {
+        error: 'stale',
+        message: 'The database changed in another browser or tab.',
+        version: m.version, updated: m.updated } };
+    }
+  }
+
+  await fsp.mkdir(DATA_DIR, { recursive: true });
+  await snapshot();
+
+  const next = { version: m.version + 1, updated: new Date().toISOString() };
+  const tmp = `${DB_PATH}.${process.pid}-${next.version}.tmp`;
+  try {
+    const fh = await fsp.open(tmp, 'w');
+    try { await fh.writeFile(body); await fh.sync(); }   // on disk before the rename
+    finally { await fh.close(); }
+    // Version first. If the power goes between these two, a browser has to
+    // reload for nothing; the other way round it could overwrite this save.
+    await writeMeta(next);
+    await fsp.rename(tmp, DB_PATH);
+  } catch (err) {
+    await fsp.unlink(tmp).catch(() => {});
+    throw err;
+  }
+  return { code: 200, version: next.version, answer: {
+    ok: true, version: next.version, updated: next.updated, bytes: body.length } };
 }
 
 function send(res, code, body, headers){
@@ -113,51 +164,31 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url === '/api/db' && req.method === 'GET') {
-      const m = await readMeta();
-      const size = await dbSize();
-      if (!size) return send(res, 204, '', { 'X-DB-Version': String(m.version) });
-      res.writeHead(200, {
-        'Content-Type': 'application/vnd.sqlite3',
-        'Content-Length': size,
-        'X-DB-Version': String(m.version),
-        'Cache-Control': 'no-store'
-      });
-      return fs.createReadStream(DB_PATH).pipe(res);
+      const { m, file } = await exclusive(async () => ({
+        m: await readMeta(),
+        file: await fsp.readFile(DB_PATH).catch(err => {
+          if (err.code === 'ENOENT') return Buffer.alloc(0);
+          throw err;
+        })
+      }));
+      const version = { 'X-DB-Version': String(m.version) };
+      if (!file.length) return send(res, 204, '', version);
+      return send(res, 200, file, Object.assign({
+        'Content-Type': 'application/vnd.sqlite3', 'Content-Length': file.length
+      }, version));
     }
 
     if (url === '/api/db' && req.method === 'PUT') {
-      const m = await readMeta();
-      const claimed = req.headers['if-match'];
-      const size = await dbSize();
-
-      // A first write against an empty database needs no token.
-      if (size > 0 && claimed !== undefined && claimed !== '' && String(m.version) !== String(claimed)) {
-        return json(res, 409, {
-          error: 'stale',
-          message: 'The database changed in another browser or tab.',
-          version: m.version, updated: m.updated
-        }, { 'X-DB-Version': String(m.version) });
-      }
-
+      // Read the upload first: it can take seconds, and a version checked
+      // before it says nothing about the version once it has arrived.
       const body = await readBody(req);
       if (!body.length) return json(res, 400, { error: 'empty body' });
       if (body.slice(0, 15).toString('latin1') !== 'SQLite format 3')
         return json(res, 400, { error: 'not a SQLite file' });
 
-      await fsp.mkdir(DATA_DIR, { recursive: true });
-      await snapshot();
-
-      const tmp = DB_PATH + '.tmp';
-      const fh = await fsp.open(tmp, 'w');
-      await fh.writeFile(body);
-      await fh.sync();               // on disk before the rename
-      await fh.close();
-      await fsp.rename(tmp, DB_PATH);
-
-      const next = { version: m.version + 1, updated: new Date().toISOString() };
-      await writeMeta(next);
-      return json(res, 200, { ok: true, version: next.version, updated: next.updated, bytes: body.length },
-                  { 'X-DB-Version': String(next.version) });
+      const claimed = req.headers['if-match'];
+      const { code, answer, version } = await exclusive(() => saveDb(body, claimed));
+      return json(res, code, answer, { 'X-DB-Version': String(version) });
     }
 
     if (url === '/api/backups' && req.method === 'GET') {
